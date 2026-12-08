@@ -9,7 +9,7 @@ tasks:
   build:
     desc: Build the application
     cmds:
-      - pnpm build
+      - mise exec -- pnpm build
 
   deploy:files:
     desc: Copy necessary files to server
