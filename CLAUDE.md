@@ -66,7 +66,7 @@ Native binaries (`sharp`, `onnxruntime-node`, `esbuild`) are listed in `pnpm-wor
 
 ### Build
 
-`tsc --build`, CommonJS, target es6, strict. Output `dist/`. Webpack config exists but is unused.
+`tsc --build`, CommonJS, target es6, strict. Output `dist/`.
 
 ## Deployment
 
