@@ -1,9 +1,7 @@
 version: "3"
 
-dotenv:
-  - .env
-  - "{{.ENV}}/.env."
-  - "{{.HOME}}/.env"
+vars:
+  LAN_HOST: warmachine
 
 tasks:
   build:
@@ -11,36 +9,43 @@ tasks:
     cmds:
       - mise exec -- pnpm build
 
-  deploy:files:
-    desc: Copy necessary files to server
-    cmds:
-      - rsync -avz --delete --exclude 'node_modules' --exclude '.git' --exclude '*.pdf' dist data package.json pnpm-lock.yaml pnpm-workspace.yaml deploy.sh ecosystem.config.js .env {{.DEPLOY_SERVER_USER}}@{{.DEPLOY_SERVER_HOST}}:{{.DEPLOY_PATH}}
-
-  deploy:install:
-    desc: Install production dependencies on server
-    cmds:
-      - ssh {{.DEPLOY_SERVER_USER}}@{{.DEPLOY_SERVER_HOST}} "cd {{.DEPLOY_PATH}} && pnpm install --prod --frozen-lockfile && chmod +x deploy.sh"
-
-  deploy:restart:
-    desc: Reload the application (zero-downtime)
-    cmds:
-      - ssh {{.DEPLOY_SERVER_USER}}@{{.DEPLOY_SERVER_HOST}} "cd {{.DEPLOY_PATH}} && ./deploy.sh"
-
-  deploy:
-    desc: Deploy the application
+  # .env and data live only on warmachine; deploys ship code and never touch them.
+  lan:install:
+    desc: Copy the code to warmachine and install dependencies, without restarting the bot
     deps: [build]
     cmds:
-      - task: deploy:files
-      - task: deploy:install
-      - task: deploy:restart
+      - ssh {{.LAN_HOST}} 'sudo install -d -o deploy -g deploy /srv/apps/pyfi-discord /srv/data/pyfi-discord && ln -sfn /srv/data/pyfi-discord /srv/apps/pyfi-discord/data'
+      - rsync -az --delete dist {{.LAN_HOST}}:/srv/apps/pyfi-discord/
+      - rsync -az package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc mise.toml deploy/warmachine/pyfi-discord.service {{.LAN_HOST}}:/srv/apps/pyfi-discord/
+      - ssh {{.LAN_HOST}} 'cd /srv/apps/pyfi-discord && mise trust --quiet && mise install && CI=true mise exec -- pnpm install --prod --frozen-lockfile'
 
-  deploy-exe.dev:
-    desc: Deploy the bot to the exe.dev VM
-    deps: [build]
-    vars:
-      EXE_HOST: '{{.EXE_HOST | default "scholar-gateau.exe.xyz"}}'
-      EXE_PATH: '{{.EXE_PATH | default "workspace/pyfi-discord"}}'
+  lan:deploy:
+    desc: Deploy the bot to warmachine as a systemd service (code only, never .env or data)
     cmds:
-      - rsync -avz --exclude '*.pdf' dist data package.json pnpm-lock.yaml pnpm-workspace.yaml .env {{.EXE_HOST}}:{{.EXE_PATH}}/
-      - ssh {{.EXE_HOST}} 'cd {{.EXE_PATH}} && PATH=$HOME/node/bin:$PATH pnpm install --frozen-lockfile'
-      - ssh {{.EXE_HOST}} 'sudo systemctl restart pyfi-discord && sleep 5 && systemctl is-active pyfi-discord'
+      - task: lan:install
+      - |
+        ssh {{.LAN_HOST}} 'set -e
+          cd /srv/apps/pyfi-discord
+          [ -s .env ] || { echo "/srv/apps/pyfi-discord/.env is missing" >&2; exit 1; }
+          sudo install -m 644 pyfi-discord.service /etc/systemd/system/
+          sudo systemctl daemon-reload
+          sudo systemctl enable --quiet pyfi-discord
+          sudo systemctl restart pyfi-discord'
+      - task: lan:check
+
+  lan:check:
+    desc: Check that the bot on warmachine is running and logged in to Discord
+    cmds:
+      - |
+        ssh {{.LAN_HOST}} 'for i in $(seq 30); do
+            id=$(systemctl show -p InvocationID --value pyfi-discord)
+            if systemctl is-active --quiet pyfi-discord && [ -n "$id" ] &&
+              sudo journalctl _SYSTEMD_INVOCATION_ID="$id" --no-pager -o cat | grep "^Logged in as"; then exit 0; fi
+            sleep 1
+          done
+          echo "pyfi-discord is not logged in to Discord; see task lan:logs" >&2; exit 1'
+
+  lan:logs:
+    desc: Follow the bot log on warmachine
+    cmds:
+      - ssh -t {{.LAN_HOST}} 'sudo journalctl -u pyfi-discord -f -n 50'

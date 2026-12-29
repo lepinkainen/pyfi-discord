@@ -1,0 +1,26 @@
+# pyfi-discord on warmachine. Installed by `task lan:deploy` to /etc/systemd/system/.
+# Outbound connections only: no port and no Caddy route.
+[Unit]
+Description=pyfi-discord bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=deploy
+Group=deploy
+# The bot reads .env and data/ from here; data is a symlink to /srv/data/pyfi-discord.
+WorkingDirectory=/srv/apps/pyfi-discord
+# Node version comes from mise.toml.
+ExecStart=/usr/bin/mise exec -- node dist/app.js
+Restart=always
+RestartSec=5
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+# mise keeps Node under /home/deploy, so home must stay readable.
+ProtectHome=read-only
+ReadWritePaths=/srv/data/pyfi-discord
+
+[Install]
+WantedBy=multi-user.target

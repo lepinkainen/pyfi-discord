@@ -13,7 +13,7 @@ Discord bot bridging Discord slash commands to pyfibot AWS Lambda functions. Typ
 - `pnpm start` - Run compiled `dist/app.js`
 - `pnpm lint` - ESLint over `src/`
 - `pnpm ingest <dataset> [--pdf <file>]` - Build the RAG index for a knowledge base (see below). Runs via `tsx`, not compiled into `dist/`.
-- `task build` / `task deploy` - Taskfile equivalents (deploy = full pipeline)
+- `task build` / `task lan:deploy` - Build, or build and deploy to warmachine
 
 There is no test suite (`pnpm test` is a no-op stub).
 
@@ -62,7 +62,7 @@ Per-channel retrieval over local document sets ("datasets"), e.g. a TTRPG rulebo
 - **Ingest** (`scripts/ingest.ts`, `pnpm ingest <dataset>`): extracts PDF text **per page** (pdfjs-dist, ingest-only — runtime never imports it), chunks with overlap **keeping the page number and source** (the PDF basename), embeds locally, and writes under the dataset partition (replacing prior rows). Source + page flow through so answers cite "(Book, p.27)" — unambiguous across multi-PDF datasets. The `vec0` row stores `source` and `text` as auxiliary (`+`) columns; **changing this schema means re-ingesting** (`CREATE TABLE IF NOT EXISTS` won't migrate an existing `rag.db`).
 - **Wiring**: `generateProactiveReply()` resolves the dataset (thread-aware, only if `datasetReady()`), passes it to `buildProactiveTools()` and `runProactiveTool()`, and appends a hardened KB hint to the system prompt (rulebook is the sole authority; cite source+page; say so if uncovered). For a **directed** mention in a KB channel, the first model turn is forced to `search_rules` (`tool_choice`) so it can't answer rules questions from priors. `search_rules` → `embedQuery()` → `search()` returns top-8, filtered to score ≥ `RAG_MIN_SCORE` (0.3), tagged `[<source> p.N score=…]`, and packed whole-hit up to a `RAG_RESULT_BUDGET` char cap (no mid-hit truncation).
 
-Native binaries (`sharp`, `onnxruntime-node`, `esbuild`) are listed in `pnpm-workspace.yaml` `onlyBuiltDependencies` so the server install builds/fetches them. `task deploy` rsyncs `data/` (config, `rag.db`, model cache) but excludes `*.pdf`. **No env vars required** — the feature activates purely from `datasets.json` + an indexed dataset. Optional overrides: `RAG_DB_PATH`, `RAG_DATASETS_PATH`.
+Native binaries (`sharp`, `onnxruntime-node`, `esbuild`) are listed in `pnpm-workspace.yaml` `onlyBuiltDependencies` so the server install builds/fetches them. Deploys never copy `data/` (config, `rag.db`, model cache); see Deployment. **No env vars required** — the feature activates purely from `datasets.json` + an indexed dataset. Optional overrides: `RAG_DB_PATH`, `RAG_DATASETS_PATH`.
 
 ### Build
 
@@ -70,12 +70,11 @@ Native binaries (`sharp`, `onnxruntime-node`, `esbuild`) are listed in `pnpm-wor
 
 ## Deployment
 
-`task deploy` (build → `deploy:files` → `deploy:install` → `deploy:restart`):
-- rsync `dist`, `package.json`, pnpm lockfile + workspace, `deploy.sh`, `ecosystem.config.js`, `.env` to the server.
-- `pnpm install --prod --frozen-lockfile` on the server.
-- `deploy.sh` runs `pm2 startOrReload ecosystem.config.js` (zero-downtime reload of the `discord-bot` app).
-
-Deploy env vars: `DEPLOY_SERVER_USER`, `DEPLOY_SERVER_HOST`, `DEPLOY_PATH`.
+The bot runs on **warmachine** (LAN server) as the systemd service `pyfi-discord`:
+- `task lan:deploy` builds, ships code, installs production dependencies, restarts the service and checks the Discord login. `lan:install` does the same without restarting; `lan:check` and `lan:logs` inspect the running bot.
+- Code and `.env` are in `/srv/apps/pyfi-discord`; `data/` there is a symlink to `/srv/data/pyfi-discord`. Deploys never touch `.env` or data, so copy a re-ingested `rag.db` or edited `datasets.json` separately and restart the service.
+- The unit is `deploy/warmachine/pyfi-discord.service`. Node is pinned in `mise.toml`.
+- Run only one instance: a second bot on the same token can answer twice. Stop the service before running the bot locally with the production `.env`.
 
 ## Other
 
